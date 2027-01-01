@@ -6,7 +6,9 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 	"github.com/shigaichi/top-sites-ranking-api/internal/util"
 )
@@ -18,14 +20,20 @@ func NewDb() (*sqlx.DB, error) {
 	password := util.GetEnvWithDefault("DB_PASSWORD", "password")
 	dbname := util.GetEnvWithDefault("DB_NAME", "ranking")
 	dataSourceName := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable", host, port, user, password, dbname)
+
+	config, err := pgx.ParseConfig(dataSourceName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse database configuration. error: %w", err)
+	}
+	config.Tracer = otelpgx.NewTracer()
+
 	const maxRetries = 5
 	const retryInterval = 2 * time.Second
 
-	var db *sqlx.DB
+	db := sqlx.NewDb(stdlib.OpenDB(*config), "pgx")
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		var err error
-		db, err = sqlx.Connect("pgx", dataSourceName)
+		err := db.Ping()
 		if err == nil {
 			return db, nil
 		}
@@ -34,5 +42,6 @@ func NewDb() (*sqlx.DB, error) {
 		time.Sleep(retryInterval)
 	}
 
+	_ = db.Close()
 	return nil, fmt.Errorf("failed to connect to database in db configuration after %d retries. error: %w", maxRetries, lastErr)
 }
