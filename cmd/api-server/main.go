@@ -18,6 +18,10 @@ import (
 )
 
 func main() {
+	// Create a deadline to wait for.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
 	err := util.SetupLogger()
 	if err != nil {
 		log.WithFields(log.Fields{"error": err}).Error("failed to set up logger when start up api server")
@@ -29,6 +33,20 @@ func main() {
 		log.WithFields(log.Fields{"error": err}).Error("failed to create db connection when start up api server")
 		return
 	}
+
+	shutdown, err := util.SetupTracing(ctx, util.GetEnvWithDefault("SERVICE_NAME", "top-sites-ranking-api"))
+	if err != nil {
+		log.WithFields(log.Fields{"error": err}).Error("failed to initialize tracing when start up api server")
+		return
+	}
+
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := shutdown(sctx); err != nil {
+			log.WithFields(log.Fields{"error": err}).Error("Failed to shutdown otel")
+		}
+	}()
 
 	u := injector.NewRankHistoryInteractor(db)
 	h := handler.NewGetRankingImpl(u)
@@ -51,6 +69,18 @@ func main() {
 		}
 	}()
 
+	internalSrv := http.Server{
+		Addr:              ":9090",
+		Handler:           route.NewInternalHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		if err := internalSrv.ListenAndServe(); err != nil {
+			log.WithFields(log.Fields{"error": err}).Error("Failed to start internal server")
+		}
+	}()
+
 	c := make(chan os.Signal, 1)
 	// We'll accept graceful shutdowns when quit via SIGINT (Ctrl+C)
 	// SIGKILL, SIGQUIT or SIGTERM (Ctrl+/) will not be caught.
@@ -59,11 +89,6 @@ func main() {
 	// Block until we receive our signal.
 	<-c
 
-	var wait = 30 * time.Second
-
-	// Create a deadline to wait for.
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
 	// Doesn't block if no connections, but will otherwise wait
 	// until the timeout deadline.
 	err = srv.Shutdown(ctx)
